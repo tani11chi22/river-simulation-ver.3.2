@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>斜面を流れる水と砂の堆積</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+body { font-family: Arial, sans-serif; text-align:center; background-color:#e6f7ff; }
+h1 { color:#0077b6; font-size:2em; }
+.container { display:flex; justify-content:center; align-items:flex-start; gap:20px; margin-top:20px; }
+#slope { width:300px; height:500px; position:relative; overflow:hidden; border:4px solid #0077b6; border-radius:20px; background:linear-gradient(to bottom, #a0e0ff, #0077b6); }
+.sand { border-radius:50%; position:absolute; }
+.arrow { width: 20px; height:20px; position:absolute; top:10px; left:50%; transform-origin:center; }
+#controls { margin:20px; text-align:center; }
+input[type="range"] { width:200px; margin:5px; }
+.range-container { position: relative; width:210px; margin:0 auto; }
+.range-marks { position:absolute; width:100%; display:flex; justify-content:space-between; top:20px; font-size:0.8em; color:#333; }
+button { margin:5px; padding:5px 10px; font-size:1em; }
+#message { font-size:1.2em; margin-top:10px; color:#333; }
+#sandCount, #timeDisplay { font-size:1.2em; margin-top:5px; color:#007700; }
+#chartContainer { width:400px; height:250px; }
+#instructions { width:400px; margin-top:20px; text-align:left; background-color:#f0f8ff; padding:10px; border-radius:10px; font-size:1em; }
+#deposition { position:absolute; bottom:0; left:0; width:100%; height:0; background:rgba(200,100,0,0.7); }
+</style>
+</head>
+<body>
+
+<h1>斜面を流れる水と砂の堆積</h1>
+<div class="container">
+  <div>
+    <div id="slope">
+      <div class="arrow">⬇️</div>
+      <div id="deposition"></div>
+    </div>
+    <div id="controls">
+      <label for="speed">水の速さ・量：</label>
+      <input type="range" id="speed" min="1" max="10" value="3"><br>
+
+      <label for="curveAngle">水路のカーブ：</label>
+      <div class="range-container">
+        <input type="range" id="curveAngle" min="-10" max="10" value="0">
+        <div class="range-marks">
+          <span>-10</span><span>-5</span><span>0</span><span>5</span><span>10</span>
+        </div>
+      </div>
+
+      <button id="startBtn">スタート</button>
+      <button id="stopBtn">ストップ</button>
+      <button id="resetBtn">リセット</button>
+    </div>
+    <div id="message">水の流れはゆっくりです。砂は少しずつ運ばれます。</div>
+    <div id="sandCount">運ばれた砂の量: 0</div>
+    <div id="timeDisplay">経過時間: 0秒</div>
+  </div>
+  <div>
+    <div id="chartContainer">
+      <canvas id="sandChart"></canvas>
+    </div>
+    <div id="instructions">
+      <h3>操作と遊び方</h3>
+      <p>1. 水の速さスライダーで流れの強さを変えよう。</p>
+      <p>2. カーブスライダーで水路を右や左に曲げられる。矢印の傾きで方向がわかるよ。</p>
+      <p>3. スタートでアニメーション開始、ストップで一時停止、リセットで砂とグラフと時間を0に戻せる。</p>
+      <p>4. 下流のオレンジ色が濃くなる部分が砂の堆積だよ。グラフで運ばれた量も確認しよう。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+// 斜面・砂設定
+const slope = document.getElementById("slope");
+const arrow = slope.querySelector(".arrow");
+const deposition = document.getElementById("deposition");
+const speedControl = document.getElementById("speed");
+const curveSlider = document.getElementById("curveAngle");
+const message = document.getElementById("message");
+const sandCountDisplay = document.getElementById("sandCount");
+const timeDisplay = document.getElementById("timeDisplay");
+
+let sands = [];
+for(let i=0;i<20;i++){
+  let sand = document.createElement("div");
+  sand.classList.add("sand");
+  sand.style.width = (10+Math.random()*10)+"px";
+  sand.style.height = sand.style.width;
+  sand.style.backgroundColor = ["orange","yellow","red"][Math.floor(Math.random()*3)];
+  sand.style.left = 140 + Math.random()*20 + "px";
+  sand.style.top = Math.random()*50 + "px";
+  slope.appendChild(sand);
+  sands.push(sand);
+}
+
+// 状態
+let velocity = 3;
+let curveAngle = 0;
+let totalSand = 0;
+let sandThisSecond = 0;
+let running = false;
+let elapsedTime = 0;
+let depositionHeight = 0;
+
+// Chart.js
+const ctx = document.getElementById('sandChart').getContext('2d');
+let labels = [];
+let dataPoints = [];
+const sandChart = new Chart(ctx,{
+  type:'bar',
+  data:{
+    labels:labels,
+    datasets:[{
+      label:'1秒ごとの運ばれた砂の量',
+      data:dataPoints,
+      backgroundColor:'orange'
+    }]
+  },
+  options:{ scales:{ y:{ beginAtZero:true } } }
+});
+
+// アニメーション
+let lastTime = Date.now();
+function animate(){
+  if(running){
+    let now = Date.now();
+    let delta = (now - lastTime)/1000;
+    if(delta>=1){
+      elapsedTime +=1;
+      timeDisplay.textContent = "経過時間: " + elapsedTime + "秒";
+      labels.push(elapsedTime + "秒");
+      dataPoints.push(sandThisSecond);
+      sandChart.update();
+      sandThisSecond =0;
+      lastTime = now;
+    }
+
+    sands.forEach(sand=>{
+      let left = parseFloat(sand.style.left);
+      let top = parseFloat(sand.style.top);
+
+      left += curveAngle*0.5;   // カーブで左右
+      top += velocity*0.8;      // 下流へ流れる
+
+      if(top>500){  // 下流で堆積
+        top = Math.random()*50;
+        left = 140 + Math.random()*20;
+        totalSand +=1;
+        sandThisSecond +=1;
+        sandCountDisplay.textContent="運ばれた砂の量: "+totalSand;
+
+        // depositionの高さを増やす
+        depositionHeight = Math.min(500, depositionHeight + 2);
+        deposition.style.height = depositionHeight + "px";
+      }
+
+      sand.style.left = left+"px";
+      sand.style.top = top+"px";
+    });
+
+    // 矢印傾き
+    arrow.style.transform = `translateX(-50%) rotate(${curveAngle*3}deg)`;
+  }
+
+  requestAnimationFrame(animate);
+}
+
+// スライダー
+speedControl.addEventListener("input",()=>{
+  velocity = parseInt(speedControl.value);
+  if(velocity<4){ message.textContent="水の流れはゆっくりです。砂は少しずつ運ばれます。"; }
+  else if(velocity<8){ message.textContent="水の流れは普通です。砂が運ばれます。"; }
+  else{ message.textContent="水の流れが速いです！砂がどんどん運ばれます！"; }
+});
+
+curveSlider.addEventListener("input",()=>{
+  curveAngle=parseInt(curveSlider.value);
+});
+
+// ボタン
+document.getElementById("startBtn").addEventListener("click",()=>{ running=true; });
+document.getElementById("stopBtn").addEventListener("click",()=>{ running=false; });
+document.getElementById("resetBtn").addEventListener("click",()=>{
+  running=false;
+  totalSand=0; sandThisSecond=0; elapsedTime=0; depositionHeight=0;
+  sandCountDisplay.textContent="運ばれた砂の量: 0";
+  timeDisplay.textContent="経過時間: 0秒";
+  deposition.style.height = "0px";
+  labels=[]; dataPoints=[];
+  sandChart.data.labels=labels; sandChart.data.datasets[0].data=dataPoints;
+  sandChart.update();
+  sands.forEach(sand=>{
+    sand.style.left = 140 + Math.random()*20 + "px";
+    sand.style.top = Math.random()*50 + "px";
+  });
+});
+
+animate();
+</script>
+
+</body>
+</html>
